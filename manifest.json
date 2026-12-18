@@ -1,8 +1,8 @@
 {
   "id": "simon-shot",
   "name": "Simon 生图台",
-  "version": "1.0.0",
-  "description": "角色参考图库、外观记忆、剧情场景理解与连续生图提示词工具。参考图目前用于本地管理和提示词辅助，不会自动上传到生图模型。",
+  "version": "1.1.0",
+  "description": "角色参考图库、图片绑定式外观记忆、剧情场景理解与连续生图提示词工具。外观记忆可绑定参考图库图片并随生图请求提交；实际图片输入能力取决于 Roche 生图接口支持。",
   "author": "欣鱼",
   "entry": "https://raw.githubusercontent.com/xinsimon1207/simon-shot/main/plugin.js",
   "hash": "",

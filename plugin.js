@@ -1,6 +1,6 @@
 /* ============================================================
  * Simon 生图台 · Roche 插件
- * 版本：1.0.0
+ * 版本：1.1.0
  * 组成：生图台 / 参考图库 / 外观记忆
  * 说明：纯原生 JS，无构建、无依赖，通过 window.RochePlugin.register 注册
  * ============================================================ */
@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'simon-shot';
   var PLUGIN_NAME = 'Simon 生图台';
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
   var ROOT_CLASS = 'roche-plugin-simon-shot';
   var STORE_KEY = 'state';
 
@@ -213,6 +213,13 @@
 .${ROOT_CLASS} .sx-pick{display:flex;flex-direction:column}
 .${ROOT_CLASS} .sx-pick .sx-row + .sx-row{border-top:1px solid rgba(0,0,0,.06)}
 .${ROOT_CLASS} .sx-refimg{width:100%;border-radius:12px;display:block}
+.${ROOT_CLASS} .sx-anchor-images{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.${ROOT_CLASS} .sx-anchor-image{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid rgba(0,0,0,.08)}
+.${ROOT_CLASS} .sx-image-pick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.${ROOT_CLASS} .sx-image-pick button{border:2px solid transparent;padding:0;border-radius:10px;overflow:hidden;background:transparent;position:relative}
+.${ROOT_CLASS} .sx-image-pick button.is-selected{border-color:#3978d5}
+.${ROOT_CLASS} .sx-image-pick img{display:block;width:100%;aspect-ratio:1;object-fit:cover}
+.${ROOT_CLASS} .sx-image-pick small{display:block;font-size:10px;padding:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .${ROOT_CLASS} .sx-note{
   font-size:12px;color:#8a8a93;line-height:1.6;
   padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.03);
@@ -772,10 +779,24 @@
       var oldLabel = btn.textContent;
       btn.textContent = '生成中…';
       try {
-        var res = await roche.ai.generateImage({
+        // 外观记忆中绑定的参考图：按 anchor 顺序去重后取出图库原图 data URL。
+        var referenceImages = [];
+        if (state.lock.enabled) {
+          (state.anchors || []).forEach(function (anchor) {
+            if (!anchor || anchor.enabled === false) return;
+            (anchor.imageRefIds || []).forEach(function (refId) {
+              var ref = (state.refs || []).filter(function (item) { return item.id === refId; })[0];
+              if (ref && ref.image && referenceImages.indexOf(ref.image) === -1) referenceImages.push(ref.image);
+            });
+          });
+        }
+        var imageRequest = {
           prompt: prompt,
           conversationId: char.conversationId || undefined
-        });
+        };
+        // Roche 宿主的图片输入字段需由其 generateImage 实现识别；此处以 images 数组传入。
+        if (referenceImages.length) imageRequest.images = referenceImages;
+        var res = await roche.ai.generateImage(imageRequest);
         var image = typeof res === 'string' ? res : (res && (res.url || res.image)) || '';
         if (!image) throw new Error('没有返回图片，去 Settings → 图像生成 检查配置');
         var shot = {
@@ -1148,7 +1169,7 @@
       '    <div class="sx-chipbar" id="sx-upload-groups"></div>',
       '  </div>',
       '  <div id="sx-grid-wrap"></div>',
-      '  <p class="sx-note">这些图是给你自己对照用的：插件生图只把文字发给模型。想要真正的“锁脸”，在 Roche 联系人编辑页 → 锁脸 → 管理，指定同一张图；该功能只在 OpenAI 兼容生图下生效。</p>',
+      '  <p class="sx-note">参考图可在“外观记忆”中绑定到面部、面罩等固定特征；绑定后会随生图请求一起提交（是否被当前 Roche 生图接口识别，取决于宿主支持的图片参数）。</p>',
       '</div>',
       '<input type="file" accept="image/*" multiple id="sx-file" style="display:none">'
     ].join('');
@@ -1256,7 +1277,7 @@
           '  <button type="button" class="sx-mini" id="sx-ref-down">保存图片</button>',
           '  <button type="button" class="sx-mini sx-danger" id="sx-ref-del">删除</button>',
           '</div>',
-          '<p class="sx-note">主参考只做标记，方便你确认“这张才是标准脸”。插件不会把它发给生图接口。</p>'
+          '<p class="sx-note">主参考用于标记标准图。需要参与生图时，请到“外观记忆”对应特征中绑定这张图。</p>'
         ].join('');
         q(body, '#sx-ref-save').addEventListener('click', async function () {
           ref.name = q(body, '#sx-ref-name').value.trim() || ref.name;
@@ -1378,10 +1399,11 @@
       }
       wrap.innerHTML = list.map(function (a) {
         var filled = String(a.text || '').trim();
+        var imageCount = (a.imageRefIds || []).filter(function (id) { return (state.refs || []).some(function (r) { return r.id === id; }); }).length;
         return '<button type="button" class="sx-row" data-anchor="' + esc(a.id) + '">' +
           '<span class="sx-badge">' + esc(a.group || '其他') + '</span>' +
           '<span class="sx-row-main"><strong>' + esc(a.title || '未命名') + '</strong><span>' +
-          esc(filled || '未填写，点一下写内容') + '</span></span>' +
+          esc(filled || '未填写文字') + (imageCount ? ' · ' + imageCount + ' 张参考图' : ' · 未绑定图片') + '</span></span>' +
           '<span class="sx-badge' + (a.enabled !== false ? ' is-on' : '') + '">' + (a.enabled !== false ? '开' : '关') + '</span>' +
           '</button>';
       }).join('');
@@ -1400,52 +1422,107 @@
     }
 
     function openAnchorEditor(anchor, isNew) {
+      anchor.imageRefIds = Array.isArray(anchor.imageRefIds) ? anchor.imageRefIds : [];
       openSheet(root, isNew ? '添加固定特征' : '固定特征', function (body, close) {
         body.innerHTML = [
           '<label class="sx-block"><span class="sx-hint">标题</span><input type="text" id="sx-a-title" value="' + esc(anchor.title || '') + '" placeholder="例：面罩"></label>',
           '<label class="sx-block"><span class="sx-hint">分类</span><select id="sx-a-group">' +
           GROUPS.map(function (g) { return '<option value="' + esc(g) + '"' + (g === anchor.group ? ' selected' : '') + '>' + esc(g) + '</option>'; }).join('') +
           '</select></label>',
-          '<label class="sx-block"><span class="sx-hint">内容（会原样拼进提示词）</span><textarea id="sx-a-text" placeholder="' + esc(anchor.hint || '') + '">' + esc(anchor.text || '') + '</textarea></label>',
+          '<label class="sx-block"><span class="sx-hint">外观描述（会拼进提示词）</span><textarea id="sx-a-text" placeholder="' + esc(anchor.hint || '') + '">' + esc(anchor.text || '') + '</textarea></label>',
+          '<div class="sx-block"><span class="sx-hint">绑定参考图片（图片会与这条固定特征一起参与生图）</span>',
+          '  <div class="sx-anchor-images" id="sx-a-selected"></div>',
+          '  <div class="sx-split"><button type="button" class="sx-ghost" id="sx-a-upload">上传新图片</button><button type="button" class="sx-ghost" id="sx-a-pick">从参考图库选择</button></div>',
+          '  <input type="file" accept="image/*" id="sx-a-file" style="display:none">',
+          '  <div id="sx-a-gallery" style="display:none"><p class="sx-hint">点选图片可绑定/取消绑定</p><div class="sx-image-pick" id="sx-a-gallery-grid"></div></div>',
+          '</div>',
           '<label class="sx-block" style="flex-direction:row;align-items:center;gap:10px">',
           '  <input type="checkbox" id="sx-a-enabled" ' + (anchor.enabled !== false ? 'checked' : '') + ' style="width:18px;height:18px">',
-          '  <span class="sx-hint">参与每一张图的锁定</span>',
+          '  <span class="sx-hint">参与每一张图的外观锁定</span>',
           '</label>',
           '<div class="sx-split">',
           isNew ? '' : '  <button type="button" class="sx-ghost" id="sx-a-del">删除</button>',
           '  <button type="button" class="sx-primary" id="sx-a-save">保存</button>',
           '</div>'
         ].join('');
+
+        function selectedRefs() {
+          return (anchor.imageRefIds || []).map(function (id) {
+            return (state.refs || []).filter(function (r) { return r.id === id; })[0];
+          }).filter(Boolean);
+        }
+        function renderSelected() {
+          var items = selectedRefs();
+          q(body, '#sx-a-selected').innerHTML = items.length ? items.map(function (r) {
+            return '<div style="position:relative"><img class="sx-anchor-image" src="' + r.image + '" alt="' + esc(r.name || '参考图') + '"><button type="button" data-unbind="' + esc(r.id) + '" style="display:block;width:100%;border:0;background:transparent;font-size:11px;color:#b94d42">移除</button></div>';
+          }).join('') : '<span class="sx-hint">尚未绑定图片</span>';
+          body.querySelectorAll('[data-unbind]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              var id = b.getAttribute('data-unbind');
+              anchor.imageRefIds = anchor.imageRefIds.filter(function (x) { return x !== id; });
+              renderSelected(); renderGalleryPicker();
+            });
+          });
+        }
+        function renderGalleryPicker() {
+          var grid = q(body, '#sx-a-gallery-grid');
+          var refs = state.refs || [];
+          grid.innerHTML = refs.length ? refs.map(function (r) {
+            var on = anchor.imageRefIds.indexOf(r.id) >= 0;
+            return '<button type="button" class="' + (on ? 'is-selected' : '') + '" data-pick-ref="' + esc(r.id) + '"><img src="' + r.image + '" alt=""><small>' + esc(r.name || r.group || '参考图') + (on ? ' ✓' : '') + '</small></button>';
+          }).join('') : '<p class="sx-hint">图库还没有图片，可以先点“上传新图片”。</p>';
+          grid.querySelectorAll('[data-pick-ref]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              var id = b.getAttribute('data-pick-ref');
+              if (anchor.imageRefIds.indexOf(id) >= 0) anchor.imageRefIds = anchor.imageRefIds.filter(function (x) { return x !== id; });
+              else anchor.imageRefIds.push(id);
+              renderSelected(); renderGalleryPicker();
+            });
+          });
+        }
+        renderSelected();
+        q(body, '#sx-a-upload').addEventListener('click', function () { q(body, '#sx-a-file').click(); });
+        q(body, '#sx-a-file').addEventListener('change', async function (e) {
+          var file = e.target.files && e.target.files[0];
+          if (!file) return;
+          try {
+            var dataUrl = await compressImage(file, 1280, 0.85);
+            state.refs = state.refs || [];
+            var ref = { id: uid('ref'), name: (file.name || '外观参考图').replace(/\.[^.]+$/, '').slice(0, 30), group: anchor.group || '其他', note: '', image: dataUrl, primary: false, createdAt: Date.now() };
+            state.refs.push(ref);
+            anchor.imageRefIds.push(ref.id);
+            renderSelected(); renderGalleryPicker();
+            roche.ui.toast('图片已加入图库并绑定到这条特征');
+          } catch (err) { roche.ui.toast('图片处理失败：' + errText(err)); }
+          e.target.value = '';
+        });
+        q(body, '#sx-a-pick').addEventListener('click', function () {
+          var panel = q(body, '#sx-a-gallery');
+          panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+          renderGalleryPicker();
+        });
         q(body, '#sx-a-save').addEventListener('click', async function () {
           anchor.title = q(body, '#sx-a-title').value.trim() || '未命名';
           anchor.group = q(body, '#sx-a-group').value;
           anchor.text = q(body, '#sx-a-text').value.trim();
           anchor.enabled = q(body, '#sx-a-enabled').checked;
-          if (isNew) {
-            state.anchors = state.anchors || [];
-            state.anchors.push(anchor);
-          }
+          anchor.imageRefIds = Array.from(new Set(anchor.imageRefIds)).filter(function (id) { return (state.refs || []).some(function (r) { return r.id === id; }); });
+          if (isNew) { state.anchors = state.anchors || []; state.anchors.push(anchor); }
           await saveState(roche, state);
-          renderAnchors();
-          close();
-          roche.ui.toast('已保存');
+          renderAnchors(); close(); roche.ui.toast('已保存');
         });
         var del = q(body, '#sx-a-del');
-        if (del) {
-          del.addEventListener('click', async function () {
-            var ok = await roche.ui.confirm({ title: '删除这条特征', message: '删掉后不再拼进提示词。继续？' });
-            if (!ok) return;
-            state.anchors = (state.anchors || []).filter(function (a) { return a.id !== anchor.id; });
-            await saveState(roche, state);
-            renderAnchors();
-            close();
-          });
-        }
+        if (del) del.addEventListener('click', async function () {
+          var ok = await roche.ui.confirm({ title: '删除这条特征', message: '删掉后不再参与外观锁定。继续？' });
+          if (!ok) return;
+          state.anchors = (state.anchors || []).filter(function (a) { return a.id !== anchor.id; });
+          await saveState(roche, state); renderAnchors(); close();
+        });
       });
     }
 
     function openNewAnchor() {
-      openAnchorEditor({ id: uid('a'), group: '其他', title: '', text: '', enabled: true, hint: '' }, true);
+      openAnchorEditor({ id: uid('a'), group: '其他', title: '', text: '', enabled: true, hint: '', imageRefIds: [] }, true);
     }
 
     var timer = null;
