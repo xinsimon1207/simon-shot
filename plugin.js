@@ -1,6 +1,6 @@
 /* ============================================================
  * Simon 生图台 · Roche 插件
- * 版本：1.1.0
+ * 版本：2.0.0
  * 组成：生图台 / 参考图库 / 外观记忆
  * 说明：纯原生 JS，无构建、无依赖，通过 window.RochePlugin.register 注册
  * ============================================================ */
@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'simon-shot';
   var PLUGIN_NAME = 'Simon 生图台';
-  var VERSION = '1.1.0';
+  var VERSION = '2.0.0';
   var ROOT_CLASS = 'roche-plugin-simon-shot';
   var STORE_KEY = 'state';
 
@@ -279,7 +279,14 @@
     if (raw.appearance) base.appearance = assign(base.appearance, raw.appearance);
     if (raw.draft) base.draft = assign(base.draft, raw.draft);
     if (raw.options) base.options = assign(base.options, raw.options);
-    if (Array.isArray(raw.anchors)) base.anchors = raw.anchors;
+    if (Array.isArray(raw.anchors)) {
+      base.anchors = raw.anchors.map(function (anchor) {
+        anchor = anchor || {};
+        if (!Array.isArray(anchor.imageRefIds)) anchor.imageRefIds = [];
+        if (anchor.enabled === undefined) anchor.enabled = true;
+        return anchor;
+      });
+    }
     if (Array.isArray(raw.refs)) base.refs = raw.refs;
     if (Array.isArray(raw.history)) base.history = raw.history;
     if (raw.lastShot && typeof raw.lastShot === 'object') base.lastShot = raw.lastShot;
@@ -429,15 +436,21 @@
     var parts = [];
     if (state.lock.enabled) {
       var look = composeAppearance(state);
-      if (look) parts.push(look);
+      if (look) parts.push('严格保持同一角色的固定外观，不要自行重新设计人物：' + look);
     }
-    if (payload && payload.scene) parts.push(String(payload.scene).trim());
-    if (payload && payload.manual) parts.push(String(payload.manual).trim());
-    if (state.appearance.style) parts.push(String(state.appearance.style).trim());
-    var avoid = [];
+    if (payload && payload.scene) parts.push('场景：' + String(payload.scene).trim());
+    if (payload && payload.manual) parts.push('画面内容：' + String(payload.manual).trim());
+    // 默认强制真人摄影质感；appearance.style 只能补充，不能覆盖真人写实基调。
+    parts.push('Photorealistic live-action cinematic photography, realistic adult human, natural human anatomy and proportions, natural skin texture and visible pores, realistic eyes, authentic photographic lighting, lifelike detailed photograph.');
+    if (state.appearance.style) parts.push('补充风格（不得改变真人写实属性）：' + String(state.appearance.style).trim());
+    var avoid = [
+      'anime', 'chibi', 'cartoon', 'manga', 'illustration', 'comic art', '3D render',
+      'CGI', 'doll-like face', 'plastic skin', 'oversized head', 'exaggerated eyes',
+      'unrealistic anatomy', 'childlike proportions'
+    ];
     if (state.appearance.negative) avoid.push(String(state.appearance.negative).trim());
     if (payload && payload.avoid) avoid.push(String(payload.avoid).trim());
-    if (avoid.filter(Boolean).length) parts.push('画面中不要出现：' + avoid.filter(Boolean).join('；'));
+    parts.push('Negative prompt: ' + avoid.filter(Boolean).join(', '));
     var body = parts.filter(Boolean).join('。');
     var prefix = String(state.appearance.prefix || '').trim();
     var suffix = String(state.appearance.suffix || '').trim();
@@ -673,7 +686,7 @@
       '    <summary class="sx-hint" style="cursor:pointer">查看最终提示词</summary>',
       '    <pre class="sx-preview" id="sx-preview"></pre>',
       '  </details>',
-      '  <p class="sx-hint">提示：参考图只是给你对照用的，模型看到的是文字。“外观锁定”里的文字越具体，人物越稳定。</p>',
+      '  <p class="sx-hint">提示：已绑定参考图会随生成请求尝试作为图像输入提交；Roche 是否识别该图片参数取决于宿主接口。默认启用真人写实约束，排除 Q 版、动漫、插画与 3D 风格。</p>',
       '</div>',
       '<div class="sx-footer">',
       '  <button type="button" class="sx-ghost" data-act="continue">接着上一镜</button>',
@@ -706,13 +719,25 @@
 
     function refreshAnchors() {
       var enabled = (state.anchors || []).filter(function (a) {
-        return a.enabled !== false && String(a.text || '').trim();
+        return a && a.enabled !== false && (String(a.text || '').trim() || (Array.isArray(a.imageRefIds) && a.imageRefIds.length));
       });
       var total = (state.anchors || []).length;
       var look = composeAppearance(state);
-      var text = enabled.length
-        ? '已启用 ' + enabled.length + '/' + total + ' 条，共 ' + look.length + ' 字'
-        : '尚未填写外观记忆，去“外观记忆”里写脸部、服装、面罩、纹身';
+      var refs = [];
+      if (state.lock.enabled) {
+        (state.anchors || []).forEach(function (a) {
+          if (!a || a.enabled === false) return;
+          (a.imageRefIds || []).forEach(function (id) {
+            var ref = (state.refs || []).find(function (r) { return r && r.id === id && r.image; });
+            if (ref && refs.indexOf(ref.image) < 0) refs.push(ref.image);
+          });
+        });
+      }
+      var hasSummary = String(state.appearance.summary || '').trim().length > 0;
+      var hasAny = hasSummary || enabled.length > 0;
+      var text = hasAny
+        ? '外观记忆已读取：' + (hasSummary ? '总述已填写；' : '') + '启用特征 ' + enabled.length + '/' + total + ' 条；绑定参考图 ' + refs.length + ' 张；文字 ' + look.length + ' 字。'
+        : '尚未填写外观记忆，去“外观记忆”里填写总述或固定特征。';
       q(root, '#sx-anchor-summary').textContent = text;
     }
 
@@ -794,7 +819,7 @@
           prompt: prompt,
           conversationId: char.conversationId || undefined
         };
-        // Roche 宿主的图片输入字段需由其 generateImage 实现识别；此处以 images 数组传入。
+        // 尝试将已绑定参考图作为 data URL 数组提交。Roche 是否识别 images 字段需以宿主接口为准。
         if (referenceImages.length) imageRequest.images = referenceImages;
         var res = await roche.ai.generateImage(imageRequest);
         var image = typeof res === 'string' ? res : (res && (res.url || res.image)) || '';
